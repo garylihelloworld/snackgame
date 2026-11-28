@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Snake Game · Spoiled Food Edition</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box;font-family:system-ui}
+body{background:#121217;color:#eee;display:flex;flex-direction:column;align-items:center;padding:16px;touch-action:none}
+#wrap{position:relative}
+#game{border:2px solid #333;background:#000;max-width:100%}
+#score{font-size:20px;margin-bottom:8px}
+#settingBtn{
+  position:absolute;top:8px;right:8px;
+  width:32px;height:32px;border-radius:6px;
+  border:none;background:#2a2a35;color:#fff;font-size:18px;
+  cursor:pointer;z-index:10
+}
+#panel{
+  position:absolute;top:44px;right:0;width:380px;max-width:calc(100vw - 20px);padding:12px;
+  background:#1e1e2b;border:1px solid #444;border-radius:8px;
+  display:none;z-index:11
+}
+#panel textarea{
+  width:100%;height:280px;background:#111;color:#b4e887;
+  border:1px solid #444;border-radius:4px;padding:8px;
+  font-family:monospace;font-size:12px;resize:none;
+}
+#panel .tip{font-size:12px;color:#aaa;margin:6px 0}
+#panel button{margin-top:8px;padding:6px 12px;border:none;border-radius:4px;background:#3768d8;color:#fff;cursor:pointer}
+</style>
+</head>
+<body>
+<div id="score">Score: 0</div>
+<div id="wrap">
+  <canvas id="game" width="400" height="400"></canvas>
+  <button id="settingBtn">⚙</button>
+  <div id="panel">
+    <div class="tip">【Editable Rule Area】Only modify parameters here. Core game logic is locked.</div>
+<textarea id="cfgCode">
+// Game Rule Configuration
+const CONFIG = {
+  grid: 20,
+  speed: 140,
+  normalFoodCount: 4,
+  spoiledFoodCount: 3,
+  normalColor: "#42d970",
+  badColor: "#773030",
+  dotColor: "#000000",
+  rainbowScore: 22,
+  goldenChance: 0.08,
+  freezeChance: 0.12,
+  ghostChance: 0.06,
+  reverseChance: 0.05,
+  shrinkChance: 0.05,
+  bombChance: 0.04,
+  portalChance: 0.04,
+  winScore: 50,
+  enableRock: true,
+  rockCount: 4,
+  enableWallWrap: false
+}
+</textarea>
+    <button id="applyCfg">Apply Config</button>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const scoreEl = document.getElementById('score');
+const setBtn = document.getElementById('settingBtn');
+const panel = document.getElementById('panel');
+const cfgText = document.getElementById('cfgCode');
+const applyBtn = document.getElementById('applyCfg');
+
+let CONFIG;
+let snake, normalFoods, spoiledFoods, goldenFood, freezeFood, ghostFood, reverseFood, shrinkFood, bombFood, portalA, portalB, rocks, dir, nextDir, loop, score, over;
+let touchStartX = 0, touchStartY = 0;
+let shrinkTick = false;
+let freezeTimer = 0, boostTimer = 0, slowTimer = 0, randomTimer = 0;
+let revive = false;
+let rainbowHue = 0;
+
+function initConfig(){
+  CONFIG = {
+    grid: 20,
+    speed: 140,
+    normalFoodCount: 4,
+    spoiledFoodCount: 3,
+    normalColor: "#42d970",
+    badColor: "#773030",
+    dotColor: "#000000",
+    rainbowScore: 22,
+    goldenChance: 0.08,
+    freezeChance: 0.12,
+    ghostChance: 0.06,
+    reverseChance: 0.05,
+    shrinkChance: 0.05,
+    bombChance: 0.04,
+    portalChance: 0.04,
+    winScore: 50,
+    enableRock: true,
+    rockCount: 4,
+    enableWallWrap: false
+  }
+  cfgText.value = `// Game Rule Configuration
+const CONFIG = {
+  grid: 20,
+  speed: 140,
+  normalFoodCount: 4,
+  spoiledFoodCount: 3,
+  normalColor: "#42d970",
+  badColor: "#773030",
+  dotColor: "#000000",
+  rainbowScore: 22,
+  goldenChance: 0.08,
+  freezeChance: 0.12,
+  ghostChance: 0.06,
+  reverseChance: 0.05,
+  shrinkChance: 0.05,
+  bombChance: 0.04,
+  portalChance: 0.04,
+  winScore: 50,
+  enableRock: true,
+  rockCount: 4,
+  enableWallWrap: false
+}`
+}
+
+function resetGame(){
+  const g = CONFIG.grid;
+  snake = [{x:10*g,y:10*g}];
+  dir = {x:g,y:0};
+  nextDir = {...dir};
+  score = 0; over = false;
+  shrinkTick = false;
+  freezeTimer = 0; boostTimer = 0; slowTimer = 0; randomTimer = 0;
+  revive = false;
+  rainbowHue = 0;
+  spawnAllFood();
+  clearInterval(loop);
+  loop = setInterval(update, CONFIG.speed);
+  updateScore();
+}
+
+function randPos(){
+  const g = CONFIG.grid;
+  const max = canvas.width - g;
+  return {
+    x: Math.floor(Math.random()*(max/g))*g,
+    y: Math.floor(Math.random()*(max/g))*g
+  }
+}
+function isOverlap(a, b){
+  return a.x === b.x && a.y === b.y;
+}
+function noOverlap(p){
+  const all = [...normalFoods, ...spoiledFoods, goldenFood, freezeFood, ghostFood, reverseFood, shrinkFood, bombFood, portalA, portalB, ...rocks, ...snake];
+  return !all.some(x=>x && isOverlap(x,p));
+}
+function spawnAllFood(){
+  normalFoods = [];
+  spoiledFoods = [];
+  goldenFood = null; freezeFood = null; ghostFood = null; reverseFood = null; shrinkFood = null; bombFood = null; portalA = null; portalB = null; rocks = [];
+  for(let i=0;i<CONFIG.normalFoodCount;i++){
+    let p; do{p=randPos()}while(!noOverlap(p));
+    normalFoods.push(p);
+  }
+  for(let i=0;i<CONFIG.spoiledFoodCount;i++){
+    let p; do{p=randPos()}while(!noOverlap(p));
+    spoiledFoods.push(p);
+  }
+  if(Math.random() < CONFIG.goldenChance){let p; do{p=randPos()}while(!noOverlap(p)); goldenFood = p;}
+  if(Math.random() < CONFIG.freezeChance){let p; do{p=randPos()}while(!noOverlap(p)); freezeFood = p;}
+  if(Math.random() < CONFIG.ghostChance){let p; do{p=randPos()}while(!noOverlap(p)); ghostFood = p;}
+  if(Math.random() < CONFIG.reverseChance){let p; do{p=randPos()}while(!noOverlap(p)); reverseFood = p;}
+  if(Math.random() < CONFIG.shrinkChance){let p; do{p=randPos()}while(!noOverlap(p)); shrinkFood = p;}
+  if(Math.random() < CONFIG.bombChance){let p; do{p=randPos()}while(!noOverlap(p)); bombFood = p;}
+  if(Math.random() < CONFIG.portalChance){
+    let p1,p2;
+    do{p1=randPos()}while(!noOverlap(p1));
+    do{p2=randPos()}while(!noOverlap(p2) && !isOverlap(p1,p2));
+    portalA = p1; portalB = p2;
+  }
+  if(CONFIG.enableRock){
+    for(let i=0;i<CONFIG.rockCount;i++){let p; do{p=randPos()}while(!noOverlap(p)); rocks.push(p);}
+  }
+}
+
+function updateScore(){
+  scoreEl.innerText = `Score: ${score}`;
+}
+
+function update(){
+  if(over) return;
+  dir = {...nextDir};
+  let head = {x:snake[0].x+dir.x, y:snake[0].y+dir.y};
+  const g = CONFIG.grid;
+  rainbowHue += 2;
+
+  if(shrinkTick){
+    if(snake.length > 1){
+      snake.pop();
+      score = 0;
+      updateScore();
+    }
+    shrinkTick = false;
+  }
+  if(freezeTimer>0) freezeTimer--;
+  if(boostTimer>0) boostTimer--;
+  if(slowTimer>0) slowTimer--;
+  randomTimer++;
+  if(randomTimer>250){
+    randomTimer=0;
+    const r = Math.random();
+    if(r>0.6) boostTimer +=40;
+    else if(r>0.3) slowTimer +=40;
+  }
+
+  // Wall wrap toggle
+  if(CONFIG.enableWallWrap){
+    if(head.x < 0) head.x = canvas.width - g;
+    if(head.y < 0) head.y = canvas.height - g;
+    if(head.x >= canvas.width) head.x = 0;
+    if(head.y >= canvas.height) head.y = 0;
+  }else{
+    if(head.x<0||head.y<0||head.x>=canvas.width||head.y>=canvas.height){gameOver();return;}
+  }
+
+  if(rocks.some(r=>isOverlap(r,head))){gameOver();return;}
+  for(let p of snake) if(p.x===head.x&&p.y===head.y){gameOver();return;}
+
+  snake.unshift(head);
+  const hitBad = spoiledFoods.find(f=>isOverlap(f,head));
+  if(hitBad){
+    if(revive){
+      revive = false;
+      for(let i=0;i<4&&snake.length>1;i++) snake.pop();
+      score = Math.max(0, score-5);
+      updateScore();
+    }else{
+      gameOver();
+      return;
+    }
+  }
+  if(freezeFood && isOverlap(freezeFood, head)){
+    freezeTimer = 90;
+    freezeFood = null;
+  }
+  if(ghostFood && isOverlap(ghostFood, head)) ghostFood = null;
+  if(goldenFood && isOverlap(goldenFood, head)){
+    score +=5; updateScore(); goldenFood=null;
+  }
+  if(reverseFood && isOverlap(reverseFood, head)){
+    dir = {x:-dir.x, y:-dir.y};
+    nextDir = {...dir};
+    reverseFood = null;
+  }
+  if(shrinkFood && isOverlap(shrinkFood, head)){
+    const cut = Math.floor(snake.length/2);
+    for(let i=0;i<cut && snake.length>1;i++) snake.pop();
+    shrinkFood = null;
+  }
+  if(bombFood && isOverlap(bombFood, head)){
+    const cut = Math.floor(snake.length*0.7);
+    for(let i=0;i<cut && snake.length>1;i++) snake.pop();
+    score = Math.max(0, score - 8);
+    updateScore();
+    bombFood = null;
+  }
+  if(portalA && isOverlap(portalA, head)){
+    snake[0] = {...portalB};
+  }else if(portalB && isOverlap(portalB, head)){
+    snake[0] = {...portalA};
+  }
+
+  const hitNormal = normalFoods.findIndex(f=>isOverlap(f,head));
+  if(hitNormal >= 0){
+    score +=1; updateScore();
+    if(score >= CONFIG.rainbowScore) revive = true;
+    normalFoods.splice(hitNormal,1);
+    let p; do{p=randPos()}while(!noOverlap(p)); normalFoods.push(p);
+    if(score >= CONFIG.winScore){
+      over=true; clearInterval(loop); alert("🎉 You Win!");
+      return;
+    }
+  }else{
+    snake.pop();
+  }
+  draw();
+}
+
+function draw(){
+  const g = CONFIG.grid;
+  ctx.fillStyle="#000";
+  ctx.fillRect(0,0,canvas.width,canvas.height);
+  // rocks
+  ctx.fillStyle="#666";
+  for(let r of rocks) ctx.fillRect(r.x,r.y,g-1,g-1);
+  // snake
+  if(score >= CONFIG.rainbowScore){
+    for(let i=0;i<snake.length;i++){
+      ctx.fillStyle = `hsl(${(rainbowHue+i*8)%360},80%,60%)`;
+      ctx.fillRect(snake[i].x,snake[i].y,g-1,g-1);
+    }
+  }else{
+    ctx.fillStyle="#58a6ff";
+    for(let p of snake) ctx.fillRect(p.x,p.y,g-1,g-1);
+  }
+  // normal food
+  ctx.fillStyle=CONFIG.normalColor;
+  for(let f of normalFoods) ctx.fillRect(f.x,f.y,g-1,g-1);
+  // spoiled flash warning
+  for(let f of spoiledFoods){
+    const dist = Math.hypot(f.x-snake[0].x,f.y-snake[0].y);
+    if(dist < g*4 && Math.floor(Date.now()/120)%2){
+      ctx.fillStyle="#ff2222";
+    }else ctx.fillStyle=CONFIG.badColor;
+    ctx.fillRect(f.x,f.y,g-1,g-1);
+    ctx.fillStyle=CONFIG.dotColor;
+    const d=4;
+    ctx.fillRect(f.x+d,f.y+d,d,d);
+    ctx.fillRect(f.x+g-d*2,f.y+g-d*2,d,d);
+  }
+  // freeze
+  if(freezeFood){
+    ctx.fillStyle="#88ddff";
+    ctx.fillRect(freezeFood.x,freezeFood.y,g-1,g-1);
+    ctx.fillStyle="#fff";
+    ctx.fillRect(freezeFood.x+5,freezeFood.y+5,3,3);
+  }
+  // golden
+  if(goldenFood){
+    ctx.fillStyle="#ffd700";
+    ctx.fillRect(goldenFood.x,goldenFood.y,g-1,g-1);
+  }
+  // ghost
+  if(ghostFood){
+    ctx.globalAlpha=0.4;
+    ctx.fillStyle="#cc88ff";
+    ctx.fillRect(ghostFood.x,ghostFood.y,g-1,g-1);
+    ctx.globalAlpha=1;
+  }
+  // reverse
+  if(reverseFood){
+    ctx.fillStyle="#ffaa00";
+    ctx.fillRect(reverseFood.x,reverseFood.y,g-1,g-1);
+    ctx.fillStyle="#fff";
+    ctx.font="10px monospace";
+    ctx.fillText("↺", reverseFood.x+4, reverseFood.y+13);
+  }
+  // shrink
+  if(shrinkFood){
+    ctx.fillStyle="#ff44aa";
+    ctx.fillRect(shrinkFood.x,shrinkFood.y,g-1,g-1);
+    ctx.fillStyle="#fff";
+    ctx.font="10px monospace";
+    ctx.fillText("-", shrinkFood.x+7, shrinkFood.y+13);
+  }
+  // bomb
+  if(bombFood){
+    ctx.fillStyle="#ff2200";
+    ctx.fillRect(bombFood.x,bombFood.y,g-1,g-1);
+    ctx.fillStyle="#fff";
+    ctx.font="10px monospace";
+    ctx.fillText("💣", bombFood.x+2, bombFood.y+13);
+  }
+  // portal
+  if(portalA){
+    ctx.fillStyle="#00ffff";
+    ctx.fillRect(portalA.x,portalA.y,g-1,g-1);
+  }
+  if(portalB){
+    ctx.fillStyle="#ff00ff";
+    ctx.fillRect(portalB.x,portalB.y,g-1,g-1);
+  }
+}
+
+function gameOver(){
+  over = true;
+  clearInterval(loop);
+  alert("Game Over! You ate spoiled food.");
+}
+
+function isOpposite(d1, d2){
+  return d1.x === -d2.x && d1.y === -d2.y;
+}
+
+window.addEventListener('keydown',e=>{
+  const g = CONFIG.grid;
+  let target;
+  if(e.key==='ArrowUp') target={x:0,y:-g};
+  if(e.key==='ArrowDown') target={x:0,y:g};
+  if(e.key==='ArrowLeft') target={x:-g,y:0};
+  if(e.key==='ArrowRight') target={x:g,y:0};
+  if(!target) return;
+  if(isOpposite(target, dir)) shrinkTick = true;
+  else nextDir = target;
+})
+
+canvas.addEventListener('touchstart', e=>{
+  touchStartX = e.touches[0].clientX;
+  touchStartY = e.touches[0].clientY;
+  e.preventDefault();
+})
+canvas.addEventListener('touchend', e=>{
+  const g = CONFIG.grid;
+  const dx = e.changedTouches[0].clientX - touchStartX;
+  const dy = e.changedTouches[0].clientY - touchStartY;
+  let target;
+  if(Math.abs(dx) > Math.abs(dy)){
+    if(dx > 30) target={x:g,y:0};
+    if(dx < -30) target={x:-g,y:0};
+  }else{
+    if(dy > 30) target={x:0,y:g};
+    if(dy < -30) target={x:0,y:-g};
+  }
+  if(!target) return;
+  if(isOpposite(target, dir)) shrinkTick = true;
+  else nextDir = target;
+  e.preventDefault();
+})
+
+setBtn.onclick = ()=>{
+  panel.style.display = panel.style.display==='block' ? 'none' : 'block';
+}
+applyBtn.onclick = ()=>{
+  try{
+    eval(cfgText.value);
+    resetGame();
+    panel.style.display='none';
+  }catch(err){
+    alert("Config Error: "+err.message);
+  }
+}
+
+initConfig();
+resetGame();
+draw();
+</script>
+</body>
+</html>
